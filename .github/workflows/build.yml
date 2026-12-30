@@ -37,7 +37,7 @@ jobs:
 
       - name: Cache sharp models
         id: sharp
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             Sources/Models/RealESRGAN.mlpackage
@@ -53,6 +53,16 @@ jobs:
           python tools/convert_realesrgan.py Sources/Models
           python tools/convert_hat.py Sources/Models
 
+      - name: Save sharp models
+        if: steps.sharp.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            Sources/Models/RealESRGAN.mlpackage
+            Sources/Models/RealESRGANFast.mlpackage
+            Sources/Models/HATMax.mlpackage
+          key: sharp-${{ hashFiles('tools/convert_realesrgan.py', 'tools/convert_hat.py') }}
+
       - name: Cache diffusion models
         id: diffusion
         uses: actions/cache/restore@v4
@@ -62,15 +72,23 @@ jobs:
             Sources/Models/PromptEmbeddings.bin
           key: diffusion-${{ hashFiles('tools/convert_diffusion.py') }}
 
+      - name: Get Apple's converter
+        if: steps.diffusion.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: apple/ml-stable-diffusion
+          ref: ea2805dc1945be20561c77e5f6d1d9a5a637cda2
+          path: apple-sd
+
       - name: Convert diffusion models
         if: steps.diffusion.outputs.cache-hit != 'true'
         run: |
           pip install "torch==2.5.1" "coremltools==8.3.0" "numpy<2" "diffusers==0.30.2" "transformers==4.44.2" \
             "huggingface-hub==0.24.6" "accelerate<1" "scikit-learn==1.5.1" scipy safetensors requests pillow
-          git clone https://github.com/apple/ml-stable-diffusion apple-sd
-          git -C apple-sd checkout ea2805dc1945be20561c77e5f6d1d9a5a637cda2
           python tools/convert_diffusion.py Sources/Models apple-sd
-          rm -rf diffusion-work ~/.cache/huggingface
+          rm -rf diffusion-work ~/.cache/huggingface apple-sd
+          du -sh Sources/Models/*
+          df -h /
 
       # Saved straight away, so a later failure doesn't repeat the conversion.
       - name: Save diffusion models
