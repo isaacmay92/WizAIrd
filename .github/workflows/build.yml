@@ -84,7 +84,7 @@ jobs:
         if: steps.diffusion.outputs.cache-hit != 'true'
         run: |
           pip install "torch==2.5.1" "coremltools==8.3.0" "numpy<2" "diffusers==0.30.2" "transformers==4.44.2" \
-            "huggingface-hub==0.24.6" "accelerate<1" "scikit-learn==1.5.1" scipy safetensors requests pillow
+            "huggingface-hub==0.24.6" "accelerate<1" "scikit-learn==1.5.1" scipy safetensors requests pillow pytest
           python tools/convert_diffusion.py Sources/Models apple-sd
           rm -rf diffusion-work ~/.cache/huggingface apple-sd
           du -sh Sources/Models/*
