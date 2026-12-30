@@ -1,0 +1,133 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 340
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /Users/runner/Library/Android
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      # Catches code mistakes in minutes, before the slow model conversion.
+      - name: Compile the app without models
+        run: |
+          set -o pipefail
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project WizAIrd.xcodeproj -scheme WizAIrd \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log | tail -5
+          swiftc -O Sources/Engine/*.swift tools/smoke/main.swift -o smoke
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache sharp models
+        id: sharp
+        uses: actions/cache@v4
+        with:
+          path: |
+            Sources/Models/RealESRGAN.mlpackage
+            Sources/Models/RealESRGANFast.mlpackage
+            Sources/Models/HATMax.mlpackage
+          key: sharp-${{ hashFiles('tools/convert_realesrgan.py', 'tools/convert_hat.py') }}
+
+      - name: Convert sharp models
+        if: steps.sharp.outputs.cache-hit != 'true'
+        run: |
+          pip install "torch==2.5.1" "coremltools==8.3.0" "numpy<2" pillow einops
+          mkdir -p Sources/Models
+          python tools/convert_realesrgan.py Sources/Models
+          python tools/convert_hat.py Sources/Models
+
+      - name: Cache diffusion models
+        id: diffusion
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            Sources/Models/Diffusion*.mlpackage
+            Sources/Models/PromptEmbeddings.bin
+          key: diffusion-${{ hashFiles('tools/convert_diffusion.py') }}
+
+      - name: Convert diffusion models
+        if: steps.diffusion.outputs.cache-hit != 'true'
+        run: |
+          pip install "torch==2.5.1" "coremltools==8.3.0" "numpy<2" "diffusers==0.30.2" "transformers==4.44.2" \
+            "huggingface-hub==0.24.6" "accelerate<1" "scikit-learn==1.5.1" scipy safetensors requests pillow
+          git clone https://github.com/apple/ml-stable-diffusion apple-sd
+          git -C apple-sd checkout ea2805dc1945be20561c77e5f6d1d9a5a637cda2
+          python tools/convert_diffusion.py Sources/Models apple-sd
+          rm -rf diffusion-work ~/.cache/huggingface
+
+      # Saved straight away, so a later failure doesn't repeat the conversion.
+      - name: Save diffusion models
+        if: steps.diffusion.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            Sources/Models/Diffusion*.mlpackage
+            Sources/Models/PromptEmbeddings.bin
+          key: diffusion-${{ hashFiles('tools/convert_diffusion.py') }}
+
+      - name: Upscale a test picture with the app's engine
+        run: |
+          pip install scikit-image pillow "numpy<2"
+          mkdir compiled
+          for model in Sources/Models/{RealESRGAN,Diffusion}*.mlpackage; do
+            xcrun coremlcompiler compile "$model" compiled
+          done
+          cp Sources/Models/PromptEmbeddings.bin compiled/
+          python tools/smoke/check.py prepare
+          ./smoke compiled smoke-input.png smoke-output.png
+          python tools/smoke/check.py compare
+          rm -rf compiled
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-picture
+          path: smoke-*.png
+          if-no-files-found: ignore
+
+      - name: Build (unsigned)
+        run: |
+          set -o pipefail
+          xcodegen generate
+          xcodebuild -project WizAIrd.xcodeproj -scheme WizAIrd \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log | tail -5
+
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          mv build/Build/Products/Release-iphoneos/WizAIrd.app Payload/
+          ls Payload/WizAIrd.app
+          rm -rf build/Build
+          zip -qry WizAIrd.ipa Payload
+          ls -lh WizAIrd.ipa
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" WizAIrd.ipa smoke-compare.png \
+            --title "WizAIrd build ${{ github.run_number }}" \
+            --notes "Unsigned IPA. Install with Sideloadly or AltStore. The model files are under CreativeML Open RAIL-M, see README." \
+            --latest
+
+      - name: Show compile errors
+        if: failure()
+        run: grep -E "error:" build.log || true

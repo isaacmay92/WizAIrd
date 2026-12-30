@@ -1,0 +1,12 @@
+*.xcodeproj
+Info.plist
+build/
+Payload/
+*.ipa
+Sources/Models/
+/smoke
+smoke-*.png
+compiled/
+apple-sd/
+diffusion-work/
+build.log
